@@ -1,0 +1,7 @@
+name = "ghostlink-backend"
+main = "index.js"
+compatibility_date = "2024-01-01"
+
+# Disable Vite auto-detection
+[build]
+command = ""   # Empty string skips the build process
